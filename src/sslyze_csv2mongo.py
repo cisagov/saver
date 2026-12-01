@@ -119,121 +119,123 @@ def store_data(clean_federal, agency_dict, db_config_file):
         da = Domainagency(row[0].lower(), row[1])
         domain_list.append(da)
 
+    # Read the results file before any database changes are made, so a file
+    # that cannot be opened does not leave the existing scans non-latest.
+    with _open_file(SSLYZE_RESULTS_FILE, newline="") as results_file:
+        results = sorted(csv.DictReader(results_file), key=lambda r: r["Domain"])
+
     # Reset previous "latest:True" flags to False
     db.sslyze_scan.update_many({"latest": True}, {"$set": {"latest": False}})
 
     print(f'Importing to "{db.name}" database on {db.client.address[0]}...')
     domains_processed = 0
-    with _open_file(SSLYZE_RESULTS_FILE, newline="") as results_file:
-        csv_f = csv.DictReader(results_file)
+    for row in results:
+        # Because of the way domain-scan works, if a domain does not need to be
+        # scanned because pshtt and trustymail have determined that there are
+        # no web or mail servers, then a row of null data is output.  We should
+        # skip such rows.  Such rows have a null for the "scanned port" field.
+        if not row["Scanned Port"]:
+            continue
 
-        for row in sorted(csv_f, key=lambda r: r["Domain"]):
-            # Because of the way domain-scan works, if a domain does not need to be
-            # scanned because pshtt and trustymail have determined that there are
-            # no web or mail servers, then a row of null data is output.  We should
-            # skip such rows.  Such rows have a null for the "scanned port" field.
-            if not row["Scanned Port"]:
-                continue
-
-            # Fix up the integer entries
-            integer_items = ("Scanned Port", "Key Length")
-            for integer_item in integer_items:
-                if row[integer_item]:
-                    row[integer_item] = int(row[integer_item])
-                else:
-                    row[integer_item] = -1  # -1 means null
-
-            # Match base_domain
-            for domain in domain_list:
-                if domain.domain == row["Base Domain"]:
-                    agency = domain.agency
-                    break
-                else:
-                    agency = ""
-
-            if agency in agency_dict:
-                id = agency_dict[agency]
+        # Fix up the integer entries
+        integer_items = ("Scanned Port", "Key Length")
+        for integer_item in integer_items:
+            if row[integer_item]:
+                row[integer_item] = int(row[integer_item])
             else:
-                id = agency
+                row[integer_item] = -1  # -1 means null
 
-            # Convert 'True'/'False' strings to boolean values (or None)
-            boolean_items = (
-                "STARTTLS SMTP",
-                "SSLv2",
-                "SSLv3",
-                "TLSv1.0",
-                "TLSv1.1",
-                "TLSv1.2",
-                "TLSv1.3",
-                "Any Forward Secrecy",
-                "All Forward Secrecy",
-                "Any RC4",
-                "All RC4",
-                "Any 3DES",
-                "SHA-1 in Served Chain",
-                "SHA-1 in Constructed Chain",
-                "Is Symantec Cert",
-            )
-            for boolean_item in boolean_items:
-                if row[boolean_item] == "True":
-                    row[boolean_item] = True
-                elif row[boolean_item] == "False":
-                    row[boolean_item] = False
-                else:
-                    row[boolean_item] = None
+        # Match base_domain
+        for domain in domain_list:
+            if domain.domain == row["Base Domain"]:
+                agency = domain.agency
+                break
+            else:
+                agency = ""
 
-            # Convert date/time strings to Python datetime
-            #
-            # Note that the date/time strings returned by sslyze are UTC:
-            # https://github.com/pyca/cryptography/blob/0ed80b467df9565aa06ff79130f121effe0bd82a/src/cryptography/x509/base.py#L481-L526
-            # They are also in the format YYYY-MM-DDTHH:MM:SS.
-            date_items = ("Not Before", "Not After")
-            for date_item in date_items:
-                if row[date_item]:
-                    row[date_item] = datetime.strptime(
-                        row[date_item], "%Y-%m-%dT%H:%M:%S"
-                    ).replace(tzinfo=ZoneInfo("America/New_York"))
-                else:
-                    row[date_item] = None
+        if agency in agency_dict:
+            id = agency_dict[agency]
+        else:
+            id = agency
 
-            db.sslyze_scan.insert_one(
-                {
-                    "domain": row["Domain"],
-                    "base_domain": row["Base Domain"],
-                    "is_base_domain": row["Domain"] == row["Base Domain"],
-                    "agency": {"id": id, "name": agency},
-                    "scanned_hostname": row["Scanned Hostname"],
-                    "scanned_port": row["Scanned Port"],
-                    "starttls_smtp": row["STARTTLS SMTP"],
-                    "sslv2": row["SSLv2"],
-                    "sslv3": row["SSLv3"],
-                    "tlsv1_0": row["TLSv1.0"],
-                    "tlsv1_1": row["TLSv1.1"],
-                    "tlsv1_2": row["TLSv1.2"],
-                    "tlsv1_3": row["TLSv1.3"],
-                    "any_forward_secrecy": row["Any Forward Secrecy"],
-                    "all_forward_secrecy": row["All Forward Secrecy"],
-                    "any_rc4": row["Any RC4"],
-                    "all_rc4": row["All RC4"],
-                    "any_3des": row["Any 3DES"],
-                    "key_type": row["Key Type"],
-                    "key_length": row["Key Length"],
-                    "signature_algorithm": row["Signature Algorithm"],
-                    "sha1_in_served_chain": row["SHA-1 in Served Chain"],
-                    "sha1_in_construsted_chain": row["SHA-1 in Constructed Chain"],
-                    "not_before": row["Not Before"],
-                    "not_after": row["Not After"],
-                    "highest_served_issuer": row["Highest Served Issuer"],
-                    "highest_constructed_issuer": row["Highest Constructed Issuer"],
-                    # I'm omitting some fields related to extended validation
-                    "is_symantec_cert": row["Is Symantec Cert"],
-                    "symantec_distrust_date": row["Symantec Distrust Date"],
-                    "errors": row["Errors"],
-                    "scan_date": date_today,
-                    "latest": True,
-                }
-            )
-            domains_processed += 1
+        # Convert 'True'/'False' strings to boolean values (or None)
+        boolean_items = (
+            "STARTTLS SMTP",
+            "SSLv2",
+            "SSLv3",
+            "TLSv1.0",
+            "TLSv1.1",
+            "TLSv1.2",
+            "TLSv1.3",
+            "Any Forward Secrecy",
+            "All Forward Secrecy",
+            "Any RC4",
+            "All RC4",
+            "Any 3DES",
+            "SHA-1 in Served Chain",
+            "SHA-1 in Constructed Chain",
+            "Is Symantec Cert",
+        )
+        for boolean_item in boolean_items:
+            if row[boolean_item] == "True":
+                row[boolean_item] = True
+            elif row[boolean_item] == "False":
+                row[boolean_item] = False
+            else:
+                row[boolean_item] = None
+
+        # Convert date/time strings to Python datetime
+        #
+        # Note that the date/time strings returned by sslyze are UTC:
+        # https://github.com/pyca/cryptography/blob/0ed80b467df9565aa06ff79130f121effe0bd82a/src/cryptography/x509/base.py#L481-L526
+        # They are also in the format YYYY-MM-DDTHH:MM:SS.
+        date_items = ("Not Before", "Not After")
+        for date_item in date_items:
+            if row[date_item]:
+                row[date_item] = datetime.strptime(
+                    row[date_item], "%Y-%m-%dT%H:%M:%S"
+                ).replace(tzinfo=ZoneInfo("America/New_York"))
+            else:
+                row[date_item] = None
+
+        db.sslyze_scan.insert_one(
+            {
+                "domain": row["Domain"],
+                "base_domain": row["Base Domain"],
+                "is_base_domain": row["Domain"] == row["Base Domain"],
+                "agency": {"id": id, "name": agency},
+                "scanned_hostname": row["Scanned Hostname"],
+                "scanned_port": row["Scanned Port"],
+                "starttls_smtp": row["STARTTLS SMTP"],
+                "sslv2": row["SSLv2"],
+                "sslv3": row["SSLv3"],
+                "tlsv1_0": row["TLSv1.0"],
+                "tlsv1_1": row["TLSv1.1"],
+                "tlsv1_2": row["TLSv1.2"],
+                "tlsv1_3": row["TLSv1.3"],
+                "any_forward_secrecy": row["Any Forward Secrecy"],
+                "all_forward_secrecy": row["All Forward Secrecy"],
+                "any_rc4": row["Any RC4"],
+                "all_rc4": row["All RC4"],
+                "any_3des": row["Any 3DES"],
+                "key_type": row["Key Type"],
+                "key_length": row["Key Length"],
+                "signature_algorithm": row["Signature Algorithm"],
+                "sha1_in_served_chain": row["SHA-1 in Served Chain"],
+                "sha1_in_construsted_chain": row["SHA-1 in Constructed Chain"],
+                "not_before": row["Not Before"],
+                "not_after": row["Not After"],
+                "highest_served_issuer": row["Highest Served Issuer"],
+                "highest_constructed_issuer": row["Highest Constructed Issuer"],
+                # I'm omitting some fields related to extended validation
+                "is_symantec_cert": row["Is Symantec Cert"],
+                "symantec_distrust_date": row["Symantec Distrust Date"],
+                "errors": row["Errors"],
+                "scan_date": date_today,
+                "latest": True,
+            }
+        )
+        domains_processed += 1
 
     print(
         f'Successfully imported {domains_processed} documents to "{db.name}" '

@@ -128,135 +128,137 @@ def store_data(clean_federal, agency_dict, db_config_file):
         da = Domainagency(row[0].lower(), row[1])
         domain_list.append(da)
 
+    # Read the results file before any database changes are made, so a file
+    # that cannot be opened does not leave the existing scans non-latest.
+    with _open_file(TRUSTYMAIL_RESULTS_FILE, newline="") as results_file:
+        results = sorted(csv.DictReader(results_file), key=lambda r: r["Domain"])
+
     # Reset previous "latest:True" flags to False
     db.trustymail.update_many({"latest": True}, {"$set": {"latest": False}})
 
     print(f'Importing to "{db.name}" database on {db.client.address[0]}...')
     domains_processed = 0
-    with _open_file(TRUSTYMAIL_RESULTS_FILE, newline="") as results_file:
-        csv_f = csv.DictReader(results_file)
-
-        for row in sorted(csv_f, key=lambda r: r["Domain"]):
-            # Fix up the integer entries
-            integer_items = ("DMARC Policy Percentage",)
-            for integer_item in integer_items:
-                if row[integer_item]:
-                    row[integer_item] = int(row[integer_item])
-                else:
-                    row[integer_item] = -1  # -1 means null
-
-            # Match base_domain
-            for domain in domain_list:
-                if domain.domain == row["Base Domain"]:
-                    agency = domain.agency
-                    break
-                else:
-                    agency = ""
-
-            if agency in agency_dict:
-                id = agency_dict[agency]
+    for row in results:
+        # Fix up the integer entries
+        integer_items = ("DMARC Policy Percentage",)
+        for integer_item in integer_items:
+            if row[integer_item]:
+                row[integer_item] = int(row[integer_item])
             else:
-                id = agency
+                row[integer_item] = -1  # -1 means null
 
-            # Convert "True"/"False" strings to boolean values (or None)
-            boolean_items = (
-                "Live",
-                "MX Record",
-                "Domain Supports SMTP",
-                "Domain Supports STARTTLS",
-                "SPF Record",
-                "Valid SPF",
-                "DMARC Record",
-                "Valid DMARC",
-                "DMARC Record on Base Domain",
-                "Valid DMARC Record on Base Domain",
-                "DMARC Has Aggregate Report URI",
-                "DMARC Has Forensic Report URI",
-            )
-            for boolean_item in boolean_items:
-                if row[boolean_item] == "True":
-                    row[boolean_item] = True
-                elif row[boolean_item] == "False":
-                    row[boolean_item] = False
-                else:
-                    row[boolean_item] = None
+        # Match base_domain
+        for domain in domain_list:
+            if domain.domain == row["Base Domain"]:
+                agency = domain.agency
+                break
+            else:
+                agency = ""
 
-            # Split the rua and ruf addresses into arrays of dictionaries
-            def split_rua_or_ruf(text):
-                """Split an rua or ruf into the URI and modifier, if any.
+        if agency in agency_dict:
+            id = agency_dict[agency]
+        else:
+            id = agency
 
-                See section 6.2 of the RFC for details on the format
-                (https://tools.ietf.org/html/rfc7489).
+        # Convert "True"/"False" strings to boolean values (or None)
+        boolean_items = (
+            "Live",
+            "MX Record",
+            "Domain Supports SMTP",
+            "Domain Supports STARTTLS",
+            "SPF Record",
+            "Valid SPF",
+            "DMARC Record",
+            "Valid DMARC",
+            "DMARC Record on Base Domain",
+            "Valid DMARC Record on Base Domain",
+            "DMARC Has Aggregate Report URI",
+            "DMARC Has Forensic Report URI",
+        )
+        for boolean_item in boolean_items:
+            if row[boolean_item] == "True":
+                row[boolean_item] = True
+            elif row[boolean_item] == "False":
+                row[boolean_item] = False
+            else:
+                row[boolean_item] = None
 
-                Parameters
-                ----------
-                text : str
-                    The rua or ruf string to be split into its constituent
-                    parts.
+        # Split the rua and ruf addresses into arrays of dictionaries
+        def split_rua_or_ruf(text):
+            """Split an rua or ruf into the URI and modifier, if any.
 
-                Returns
-                -------
-                dict: The rua or ruf split into its URI and modifier, if
-                any.
-                """
-                pieces = text.split("!")
-                uri = pieces[0]
-                modifier = None
-                if len(pieces) > 1:
-                    modifier = pieces[1]
-                return {"uri": uri, "modifier": modifier}
+            See section 6.2 of the RFC for details on the format
+            (https://tools.ietf.org/html/rfc7489).
 
-            # The if clauses at the end drop empty strings
-            ruas = [
-                split_rua_or_ruf(rua.strip())
-                for rua in row["DMARC Aggregate Report URIs"].split(",")
-                if rua
-            ]
-            rufs = [
-                split_rua_or_ruf(ruf.strip())
-                for ruf in row["DMARC Forensic Report URIs"].split(",")
-                if ruf
-            ]
+            Parameters
+            ----------
+            text : str
+                The rua or ruf string to be split into its constituent
+                parts.
 
-            db.trustymail.insert_one(
-                {
-                    "domain": row["Domain"],
-                    "base_domain": row["Base Domain"],
-                    "is_base_domain": row["Domain"] == row["Base Domain"],
-                    "agency": {"id": id, "name": agency},
-                    "live": row["Live"],
-                    "mx_record": row["MX Record"],
-                    "mail_servers": row["Mail Servers"],
-                    "mail_server_ports_tested": row["Mail Server Ports Tested"],
-                    "domain_supports_smtp": row["Domain Supports SMTP"],
-                    "domain_supports_smtp_results": row["Domain Supports SMTP Results"],
-                    "domain_supports_starttls": row["Domain Supports STARTTLS"],
-                    "domain_supports_starttls_results": row[
-                        "Domain Supports STARTTLS Results"
-                    ],
-                    "spf_record": row["SPF Record"],
-                    "valid_spf": row["Valid SPF"],
-                    "spf_results": row["SPF Results"],
-                    "dmarc_record": row["DMARC Record"],
-                    "valid_dmarc": row["Valid DMARC"],
-                    "dmarc_results": row["DMARC Results"],
-                    "dmarc_record_base_domain": row["DMARC Record on Base Domain"],
-                    "valid_dmarc_base_domain": row["Valid DMARC Record on Base Domain"],
-                    "dmarc_results_base_domain": row["DMARC Results on Base Domain"],
-                    "dmarc_policy": row["DMARC Policy"],
-                    "dmarc_subdomain_policy": row["DMARC Subdomain Policy"],
-                    "dmarc_policy_percentage": row["DMARC Policy Percentage"],
-                    "aggregate_report_uris": ruas,
-                    "forensic_report_uris": rufs,
-                    "has_aggregate_report_uri": row["DMARC Has Aggregate Report URI"],
-                    "has_forensic_report_uri": row["DMARC Has Forensic Report URI"],
-                    "syntax_errors": row["Syntax Errors"],
-                    "debug_info": row["Debug Info"],
-                    "scan_date": date_today,
-                    "latest": True,
-                }
-            )
-            domains_processed += 1
+            Returns
+            -------
+            dict: The rua or ruf split into its URI and modifier, if
+            any.
+            """
+            pieces = text.split("!")
+            uri = pieces[0]
+            modifier = None
+            if len(pieces) > 1:
+                modifier = pieces[1]
+            return {"uri": uri, "modifier": modifier}
+
+        # The if clauses at the end drop empty strings
+        ruas = [
+            split_rua_or_ruf(rua.strip())
+            for rua in row["DMARC Aggregate Report URIs"].split(",")
+            if rua
+        ]
+        rufs = [
+            split_rua_or_ruf(ruf.strip())
+            for ruf in row["DMARC Forensic Report URIs"].split(",")
+            if ruf
+        ]
+
+        db.trustymail.insert_one(
+            {
+                "domain": row["Domain"],
+                "base_domain": row["Base Domain"],
+                "is_base_domain": row["Domain"] == row["Base Domain"],
+                "agency": {"id": id, "name": agency},
+                "live": row["Live"],
+                "mx_record": row["MX Record"],
+                "mail_servers": row["Mail Servers"],
+                "mail_server_ports_tested": row["Mail Server Ports Tested"],
+                "domain_supports_smtp": row["Domain Supports SMTP"],
+                "domain_supports_smtp_results": row["Domain Supports SMTP Results"],
+                "domain_supports_starttls": row["Domain Supports STARTTLS"],
+                "domain_supports_starttls_results": row[
+                    "Domain Supports STARTTLS Results"
+                ],
+                "spf_record": row["SPF Record"],
+                "valid_spf": row["Valid SPF"],
+                "spf_results": row["SPF Results"],
+                "dmarc_record": row["DMARC Record"],
+                "valid_dmarc": row["Valid DMARC"],
+                "dmarc_results": row["DMARC Results"],
+                "dmarc_record_base_domain": row["DMARC Record on Base Domain"],
+                "valid_dmarc_base_domain": row["Valid DMARC Record on Base Domain"],
+                "dmarc_results_base_domain": row["DMARC Results on Base Domain"],
+                "dmarc_policy": row["DMARC Policy"],
+                "dmarc_subdomain_policy": row["DMARC Subdomain Policy"],
+                "dmarc_policy_percentage": row["DMARC Policy Percentage"],
+                "aggregate_report_uris": ruas,
+                "forensic_report_uris": rufs,
+                "has_aggregate_report_uri": row["DMARC Has Aggregate Report URI"],
+                "has_forensic_report_uri": row["DMARC Has Forensic Report URI"],
+                "syntax_errors": row["Syntax Errors"],
+                "debug_info": row["Debug Info"],
+                "scan_date": date_today,
+                "latest": True,
+            }
+        )
+        domains_processed += 1
 
     print(
         f'Successfully imported {domains_processed} documents to "{db.name}" '
