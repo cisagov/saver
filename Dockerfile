@@ -76,7 +76,8 @@ ENV VIRTUAL_ENV="${CISA_HOME}/.venv"
 # Create unprivileged user
 ###
 RUN addgroup --system --gid ${CISA_UID} ${CISA_GROUP} \
-    && adduser --system --uid ${CISA_UID} --ingroup ${CISA_GROUP} ${CISA_USER}
+    && adduser --system --uid ${CISA_UID} --ingroup ${CISA_GROUP} \
+       --home ${CISA_HOME} ${CISA_USER}
 
 ###
 # Install everything we need
@@ -123,8 +124,7 @@ COPY --chown=${CISA_USER}:${CISA_GROUP} src/include ${CISA_HOME}/include
 # this directory, so the host directory must itself be writable by UID
 # ${CISA_UID} as described in the README.
 ###
-RUN mkdir -p ${CISA_HOME}/shared \
-    && chown ${CISA_USER}:${CISA_GROUP} ${CISA_HOME}/shared
 WORKDIR ${CISA_HOME}
 USER ${CISA_USER}:${CISA_GROUP}
+RUN mkdir ${CISA_HOME}/shared
 ENTRYPOINT ["./save_to_db.sh"]
